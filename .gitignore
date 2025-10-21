@@ -1,0 +1,11 @@
+*.pth
+*.log
+*.tmp
+*.npz
+*.mp4
+*.csv
+*.xlsx
+*.png
+*.jpg
+*.pyc
+*.json

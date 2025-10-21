@@ -1,0 +1,9 @@
+scikit-learn
+scikit-image
+ftfy
+regex
+timm==0.4.12
+pandas
+openpyxl
+tensorboardx
+opencv-python
