@@ -1,3 +1,4 @@
+# last updated: 2025-10-22 02:02 am - Shuffle + Original을 Frozen Ortho에 넣는 버전
 # /home/dahye/workspace/demo/power-ranger-demo/networks/hybrid_trainer.py
 import functools
 import os
@@ -17,6 +18,52 @@ from models import get_model
 # Effort imports
 sys.path.append('/home/dahye/workspace/demo/power-ranger-demo')
 from effort.effort_detector import EffortDetector
+
+# hybrid_trainer.py에 추가
+
+class EffortWithShuffle(nn.Module):
+    """Effort 모델에 CLIP과 동일한 shuffle 메커니즘 적용"""
+    
+    def __init__(self, effort_model, shuffle_times=1, original_times=1, patch_size=32):
+        super().__init__()
+        self.effort_model = effort_model
+        self.shuffle_times = shuffle_times
+        self.original_times = original_times
+        self.patch_size = patch_size
+    
+    def shuffle_patches(self, x, patch_size):
+        """CLIP과 동일한 shuffle 함수"""
+        B, C, H, W = x.size()
+        patches = F.unfold(x, kernel_size=patch_size, stride=patch_size, dilation=1)
+        shuffled_patches = patches[:, :, torch.randperm(patches.size(-1))]
+        shuffled_images = F.fold(shuffled_patches, output_size=(H, W), 
+                                kernel_size=patch_size, stride=patch_size)
+        return shuffled_images
+    
+    def forward(self, x):
+        """CLIP과 동일한 방식으로 shuffle + original 특징 생성"""
+        features = []
+        
+        with torch.no_grad():
+            self.effort_model.eval()
+            
+            # 1. Shuffled views
+            for i in range(self.shuffle_times):
+                shuffled = self.shuffle_patches(x, self.patch_size)
+                feat = self.effort_model.extract_features(shuffled)
+                features.append(feat)
+            
+            # 2. Original views
+            for i in range(self.original_times):
+                feat = self.effort_model.extract_features(x)
+                features.append(feat)
+            
+            if self.effort_model.training:
+                self.effort_model.train()
+        
+        # Stack: [batch, shuffle_times + original_times, 1024]
+        return torch.stack(features, dim=1)
+
 
 class HybridTrainer(BaseModel):
     """
@@ -47,13 +94,24 @@ class HybridTrainer(BaseModel):
             
             try:
                 # Initialize Effort (on CPU first)
-                self.model_effort = EffortDetector(
+                # self.model_effort = EffortDetector(
+                #     num_classes=2,
+                #     use_pretrained=True,
+                #     checkpoint_path=effort_checkpoint
+                # ).to(self.device)
+                base_effort = EffortDetector(
                     num_classes=2,
                     use_pretrained=True,
                     checkpoint_path=effort_checkpoint
                 ).to(self.device)
                 print(f"✓ Effort model created successfully (on CPU)")
-                
+                # 🆕 Shuffle wrapper 적용 (CLIP과 동일한 방식)
+                self.model_effort = EffortWithShuffle(
+                    effort_model=base_effort,
+                    shuffle_times=opt.shuffle_times,
+                    original_times=opt.original_times,
+                    patch_size=opt.patch_size[0] if isinstance(opt.patch_size, list) else opt.patch_size
+                ).to(self.device)
             except Exception as e:
                 print(f"✗ Failed to initialize Effort model: {e}")
                 import traceback
@@ -73,7 +131,8 @@ class HybridTrainer(BaseModel):
         if self.use_effort:
             # When using Effort, we use 1024-dim features
             self.primary_feature_dim = 1024
-            self.num_primary_tokens = 1  # Effort outputs single feature vector
+            # self.num_primary_tokens = 1  # Effort outputs single feature vector
+            self.num_primary_tokens = opt.shuffle_times + opt.original_times # Shuffle + Original을 Frozen Ortho에 넣는 버전
         else:
             # When using CLIP
             if hasattr(self.model, 'attention_head'):
@@ -378,19 +437,26 @@ class HybridTrainer(BaseModel):
                 self.model.model.train()
                 return clip_feature.unsqueeze(1)  # [batch, 1, dim]
 
-    def extract_effort_features(self, images):
-        """Extract features from Effort model"""
-        if self.model_effort is None:
-            raise RuntimeError("Effort model is not initialized but use_effort is True")
+    # def extract_effort_features(self, images):
+    #     """Extract features from Effort model"""
+    #     if self.model_effort is None:
+    #         raise RuntimeError("Effort model is not initialized but use_effort is True")
         
-        # Effort expects 224x224 images (already at correct size)
-        # Use the extract_features method from EffortDetector
-        with torch.no_grad():
-            self.model_effort.eval()
-            features = self.model_effort.extract_features(images)
-            if self.training:
-                self.model_effort.train()
-        return features  # [batch, 1024]
+    #     # Effort expects 224x224 images (already at correct size)
+    #     # Use the extract_features method from EffortDetector
+    #     with torch.no_grad():
+    #         self.model_effort.eval()
+    #         features = self.model_effort.extract_features(images)
+    #         if self.training:
+    #             self.model_effort.train()
+    #     return features  # [batch, 1024]
+    def extract_effort_features(self, images):
+        """Extract features from Effort model (with shuffle)"""
+        if self.model_effort is None:
+            raise RuntimeError("Effort model is not initialized")
+        
+        # EffortWithShuffle의 forward가 자동으로 shuffle 처리
+        return self.model_effort(images)  # [batch, shuffle+original, 1024]
 
     def extract_f3net_features(self, x_f3net):
         """Extract FAD and LFS features from F3Net separately"""
@@ -439,22 +505,35 @@ class HybridTrainer(BaseModel):
                     feat = self.clip_projection(feat)
                 all_features.append(feat)
             
-            # Get Effort features
-            if self.model_effort is not None:
-                effort_features = self.extract_effort_features(self.input)
+            # # Get Effort features
+            # if self.model_effort is not None:
+            #     effort_features = self.extract_effort_features(self.input)
+            #     if isinstance(self.effort_projection, nn.Linear):
+            #         effort_features = self.effort_projection(effort_features)
+            #     all_features.append(effort_features)
+            # else:
+            #     raise RuntimeError("use_both_clip_effort is True but Effort model is not initialized")
+
+            # Effort features (이제 CLIP과 동일한 형태)
+            effort_features = self.extract_effort_features(self.input)
+            for i in range(effort_features.size(1)):
+                feat = effort_features[:, i, :]
                 if isinstance(self.effort_projection, nn.Linear):
-                    effort_features = self.effort_projection(effort_features)
-                all_features.append(effort_features)
-            else:
-                raise RuntimeError("use_both_clip_effort is True but Effort model is not initialized")
-                
+                    feat = self.effort_projection(feat)
+                all_features.append(feat)
+
+        # elif self.use_effort:
+        #     # Use only Effort features
+        #     if self.model_effort is not None:
+        #         effort_features = self.extract_effort_features(self.input)
+        #         all_features.append(effort_features)
+        #     else:
+        #         raise RuntimeError("use_effort is True but Effort model is not initialized")
         elif self.use_effort:
-            # Use only Effort features
-            if self.model_effort is not None:
-                effort_features = self.extract_effort_features(self.input)
-                all_features.append(effort_features)
-            else:
-                raise RuntimeError("use_effort is True but Effort model is not initialized")
+            # Effort only (이제 여러 토큰)
+            effort_features = self.extract_effort_features(self.input)
+            for i in range(effort_features.size(1)):
+                all_features.append(effort_features[:, i, :])
         else:
             # Use only CLIP features (original behavior)
             clip_features = self.extract_clip_features(self.input)
