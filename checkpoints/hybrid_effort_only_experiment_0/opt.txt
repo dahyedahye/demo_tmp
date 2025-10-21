@@ -11,7 +11,7 @@
                data_label: train                         
                 data_mode: ours                          
           earlystop_epoch: 5                             
-        effort_checkpoint: /home/dahye/workspace/demo/power-ranger-demo/effort/Effort-AIGI-Detection/DeepfakeBench/logs/hidf_effort/effort_2025-10-21-01-56-56/test/HiDF/ckpt_best.pth	[default: None]
+        effort_checkpoint: /home/dahye/workspace/demo/power-ranger-demo/effort/Effort-AIGI-Detection/DeepfakeBench/training/weights/effort_faceforensics.pth	[default: None]
               epoch_count: 1                             
          f3net_checkpoint: F3Net/f3net_best.pth          
            fake_list_path: None                          
@@ -51,7 +51,7 @@
             shuffle_times: 1                             
                    suffix:                               
         train_effort_head: True                          
-    train_effort_residual: True                          	[default: False]
+    train_effort_residual: False                         
               train_split: train                         
      use_both_clip_effort: False                         
                use_effort: True                          	[default: False]

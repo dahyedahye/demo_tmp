@@ -2,7 +2,7 @@ import os
 import numpy as np
 import pandas as pd
 os.environ['CUDA_DEVICE_ORDER'] = 'PCI_BUS_ID'
-os.environ["CUDA_VISIBLE_DEVICES"] = "0"
+# os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 import time
 from tensorboardX import SummaryWriter
 from tqdm import tqdm

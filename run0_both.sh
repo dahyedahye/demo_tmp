@@ -16,7 +16,19 @@ CUDA_VISIBLE_DEVICES=7 python -u train.py \
     --use_f3net \
     --use_effort \
     --fix_backbone \
-    --train_effort_residual \
     --effort_checkpoint "/home/dahye/workspace/demo/power-ranger-demo/effort/Effort-AIGI-Detection/DeepfakeBench/logs/hidf_effort/effort_2025-10-21-01-56-56/test/HiDF/ckpt_best.pth" \
     --batch_size 128 \
     --lr 0.00025 2>&1 | tee training_log.txt
+
+# CUDA_VISIBLE_DEVICES=7 python -u train.py \
+#     --name hybrid_effort_only_experiment_0 \
+#     --arch CLIP:ViT-L/14 \
+#     --head_type attention \
+#     --shuffle \
+#     --use_f3net \
+#     --use_effort \
+#     --fix_backbone \
+#     --train_effort_residual \
+#     --effort_checkpoint "/home/dahye/workspace/demo/power-ranger-demo/effort/Effort-AIGI-Detection/DeepfakeBench/logs/hidf_effort/effort_2025-10-21-01-56-56/test/HiDF/ckpt_best.pth" \
+#     --batch_size 128 \
+#     --lr 0.00025 2>&1 | tee training_log.txt
