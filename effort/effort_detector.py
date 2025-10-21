@@ -6,29 +6,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 import math
 
-# Add DeepfakeBench paths - 경로를 더 명확하게 추가
+# Add paths for existing CLIP implementation
 current_dir = os.path.dirname(os.path.abspath(__file__))
-effort_aigi_path = os.path.join(current_dir, 'Effort-AIGI-Detection')
-deepfakebench_path = os.path.join(effort_aigi_path, 'DeepfakeBench')
-training_path = os.path.join(deepfakebench_path, 'training')
+parent_dir = os.path.dirname(current_dir)
+sys.path.insert(0, parent_dir)
 
-# 모든 필요한 경로 추가
-sys.path.insert(0, current_dir)
-sys.path.insert(0, effort_aigi_path)
-sys.path.insert(0, deepfakebench_path)
-sys.path.insert(0, training_path)
-
-# DeepfakeBench 내부 경로도 추가
-sys.path.insert(0, os.path.join(training_path, 'detectors'))
-
-# Import 시도 전에 경로 확인
-print(f"Current dir: {current_dir}")
-print(f"DeepfakeBench path: {deepfakebench_path}")
-print(f"Training path: {training_path}")
-print(f"Python path: {sys.path[:5]}")  # 처음 5개 경로만 출력
-
-# Reimplement the key parts of EffortDetector locally to avoid import issues
-from transformers import CLIPModel
+# Use the existing CLIP implementation instead of transformers
+from models.clip import clip
 
 # Custom module to represent the residual using SVD components
 class SVDResidualLinear(nn.Module):
@@ -134,7 +118,7 @@ def replace_with_svd_residual(module, r):
 # Function to replace nn.Linear modules within self_attn modules with SVDResidualLinear
 def apply_svd_residual_to_self_attn(model, r):
     for name, module in model.named_children():
-        if 'self_attn' in name:
+        if 'self_attn' in name or 'attn' in name:
             # Replace nn.Linear layers in this module
             for sub_name, sub_module in module.named_modules():
                 if isinstance(sub_module, nn.Linear):
@@ -156,84 +140,25 @@ def apply_svd_residual_to_self_attn(model, r):
             param.requires_grad = False
     return model
 
-# The actual EffortDetector implementation
-class _EffortDetector(nn.Module):
-    def __init__(self, config=None):
-        super(_EffortDetector, self).__init__()
-        self.config = config
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.backbone = self.build_backbone(config)
-        self.head = nn.Linear(1024, 2)
-        self.loss_func = nn.CrossEntropyLoss()
-
-    def build_backbone(self, config):
-        # ViT-L/14 224*224
-        clip_model_path = "/home/dahye/workspace/iclr/baseline/effort/Effort-AIGI-Detection/models/models--openai--clip-vit-large-patch14"
-        
-        if os.path.exists(clip_model_path):
-            clip_model = CLIPModel.from_pretrained(clip_model_path)
-        else:
-            print(f"Warning: CLIP model not found at {clip_model_path}, using default")
-            clip_model = CLIPModel.from_pretrained("openai/clip-vit-large-patch14")
-        
-        clip_model = clip_model.to(self.device)
-        
-        # Apply SVD to self_attn layers only
-        # ViT-L/14 224*224: 1024-1
-        clip_model.vision_model = apply_svd_residual_to_self_attn(clip_model.vision_model, r=1024-1)
-
-        return clip_model.vision_model
-
-    def features(self, data_dict: dict) -> torch.tensor:
-        feat = self.backbone(data_dict['image'])['pooler_output']
-        return feat
-
-    def classifier(self, features: torch.tensor) -> torch.tensor:
-        return self.head(features)
-
-    def forward(self, data_dict: dict, inference=False) -> dict:
-        # get the features by backbone
-        features = self.features(data_dict)
-        # get the prediction by classifier
-        pred = self.classifier(features)
-        # get the probability of the pred
-        prob = torch.softmax(pred, dim=1)[:, 1]
-        # build the prediction dict for each output
-        pred_dict = {'cls': pred, 'prob': prob, 'feat': features}
-
-        return pred_dict
-
-print(f"Successfully created local EffortDetector implementation")
-
 class EffortDetector(nn.Module):
-    """Wrapper for Effort detector to make it easier to use"""
+    """Wrapper for Effort detector using existing CLIP implementation"""
     
     def __init__(self, num_classes=2, use_pretrained=True, checkpoint_path=None):
         super(EffortDetector, self).__init__()
         
         # Store path info for later use
         self.current_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        self.effort_dir = os.path.join(self.current_dir, 'effort')
-        self.effort_aigi_path = os.path.join(self.effort_dir, 'Effort-AIGI-Detection')
         
-        # Create config for EffortDetector
-        self.config = {
-            'model_name': 'effort',
-            'backbone_config': {
-                'mode': 'original',
-                'num_classes': num_classes,
-                'inc': 3,
-                'dropout': False
-            }
-        }
+        # Load CLIP model using existing implementation
+        print("Loading CLIP ViT-L/14 for Effort detector...")
+        self.clip_model, self.preprocess = clip.load("ViT-L/14", device="cpu")
         
-        # Initialize the actual EffortDetector
-        try:
-            self.detector = _EffortDetector(self.config)
-            print("EffortDetector initialized successfully")
-        except Exception as e:
-            print(f"Error initializing EffortDetector: {e}")
-            raise
+        # Apply SVD residual to attention layers
+        print("Applying SVD residual decomposition to attention layers...")
+        self.backbone = apply_svd_residual_to_self_attn(self.clip_model.visual, r=1023)
+        
+        # Add classification head
+        self.head = nn.Linear(1024, num_classes)
         
         # Load checkpoint if specified
         if use_pretrained and checkpoint_path:
@@ -245,10 +170,10 @@ class EffortDetector(nn.Module):
     def load_default_checkpoint(self):
         """Try to load checkpoint from default locations"""
         possible_paths = [
-            os.path.join(self.effort_aigi_path, 'DeepfakeBench', 'training', 'weights', 'effort_ff.pth'),
-            os.path.join(self.effort_aigi_path, 'weights', 'effort_ff.pth'),
-            os.path.join(self.effort_aigi_path, 'DeepfakeBench', 'weights', 'effort_ff.pth'),
-            os.path.join(self.effort_dir, 'weights', 'effort_ff.pth'),
+            os.path.join(self.current_dir, 'effort', 'Effort-AIGI-Detection', 'DeepfakeBench', 'training', 'weights', 'effort_ff.pth'),
+            os.path.join(self.current_dir, 'effort', 'weights', 'effort_ff.pth'),
+            os.path.join(self.current_dir, 'weights', 'effort_ff.pth'),
+            '/home/dahye/workspace/iclr/baseline/effort/Effort-AIGI-Detection/models/effort_ff.pth',
         ]
         
         for path in possible_paths:
@@ -273,35 +198,38 @@ class EffortDetector(nn.Module):
         new_state_dict = {}
         for k, v in state_dict.items():
             new_key = k.replace('module.', '')
+            # Also handle 'detector.' prefix
+            new_key = new_key.replace('detector.', '')
             new_state_dict[new_key] = v
         
-        self.detector.load_state_dict(new_state_dict, strict=False)
-        print("Successfully loaded checkpoint")
+        # Try to load the state dict
+        try:
+            self.load_state_dict(new_state_dict, strict=False)
+            print("Successfully loaded checkpoint")
+        except Exception as e:
+            print(f"Warning: Could not fully load checkpoint: {e}")
+            # Try to load only matching keys
+            model_dict = self.state_dict()
+            matched_dict = {k: v for k, v in new_state_dict.items() if k in model_dict and model_dict[k].shape == v.shape}
+            model_dict.update(matched_dict)
+            self.load_state_dict(model_dict)
+            print(f"Loaded {len(matched_dict)} matching parameters")
     
     def extract_features(self, images):
-        """Extract features from images"""
-        data_dict = {'image': images}
-        return self.detector.features(data_dict)
+        """Extract features from images using CLIP backbone"""
+        # Get features from CLIP visual encoder
+        features = self.backbone(images)
+        return features
     
     def forward(self, images, return_features=True):
         """Forward pass"""
-        data_dict = {'image': images}
-        pred_dict = self.detector(data_dict, inference=False)
+        features = self.extract_features(images)
+        logits = self.head(features)
         
         if return_features:
-            return pred_dict['cls'], pred_dict['feat']
+            return logits, features
         else:
-            return pred_dict['cls']
-    
-    @property
-    def backbone(self):
-        """Get the backbone model"""
-        return self.detector.backbone
-    
-    @property
-    def classifier(self):
-        """Get the classifier head"""
-        return self.detector.head
+            return logits
 
 # Export main functions for easy access
 __all__ = ['EffortDetector', 'SVDResidualLinear', 'apply_svd_residual_to_self_attn']

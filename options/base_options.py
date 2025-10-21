@@ -1,3 +1,4 @@
+# options/base_options.py
 import argparse
 import os
 import torch
@@ -24,13 +25,17 @@ class BaseOptions():
         parser.add_argument('--f3net_checkpoint', type=str, default='F3Net/f3net_best.pth',
                            help='Path to pretrained F3Net checkpoint (e.g., /path/to/f3net_best.pth)')
         
-
-
-        
-
-
-
-
+        # Effort 관련 옵션 추가
+        parser.add_argument('--use_effort', action='store_true', default=False,
+                           help='Use Effort model instead of CLIP as primary feature extractor')
+        parser.add_argument('--use_both_clip_effort', action='store_true', default=False,
+                           help='Use both CLIP and Effort features together')
+        parser.add_argument('--effort_checkpoint', type=str, default=None,
+                           help='Path to pretrained Effort checkpoint')
+        parser.add_argument('--train_effort_residual', action='store_true', default=False,
+                           help='Train only the SVD residual components of Effort')
+        parser.add_argument('--train_effort_head', action='store_true', default=True,
+                           help='Train the classifier head of Effort model')
 
         parser.add_argument('--mode', default='binary')
         parser.add_argument('--arch', type=str, default='res50', help='see my_models/__init__.py')

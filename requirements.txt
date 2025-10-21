@@ -7,3 +7,4 @@ pandas
 openpyxl
 tensorboardx
 opencv-python
+transformers>=4.25.0

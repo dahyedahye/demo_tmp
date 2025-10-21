@@ -4,11 +4,9 @@ import os
 
 # Add paths for DeepfakeBench
 current_dir = os.path.dirname(os.path.abspath(__file__))
-effort_aigi_path = os.path.join(current_dir, 'Effort-AIGI-Detection')
 sys.path.append(current_dir)
-sys.path.append(effort_aigi_path)
-sys.path.append(os.path.join(effort_aigi_path, 'DeepfakeBench'))
-sys.path.append(os.path.join(effort_aigi_path, 'DeepfakeBench', 'training'))
+sys.path.append(os.path.join(current_dir, 'DeepfakeBench'))
+sys.path.append(os.path.join(current_dir, 'DeepfakeBench', 'training'))
 
 # Try to import - don't fail if import doesn't work
 try:
