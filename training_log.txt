@@ -72,12 +72,54 @@ Implementing implicit namespace packages (as specified in PEP 420) is preferred 
              weight_decay: 0.0                           
 ----------------- End -------------------
 mean and std stats are from:  clip
-mean and std stats are from:  clip
-Length of data loader: 546
-  0%|          | 0/546 [00:00<?, ?it/s]  0%|          | 0/546 [00:11<?, ?it/s]
+/data/users/dahye/workspace/demo/power-ranger-demo/models/clip/clip.py:54: ResourceWarning: unclosed file <_io.BufferedReader name='/home/dahye/.cache/clip/ViT-L-14.pt'>
+  if hashlib.sha256(open(download_target, "rb").read()).hexdigest() == expected_sha256:
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+Loaded original CLIP model: CLIPModelShuffleAttentionPenultimateLayer
+use_effort flag: True
+Initializing Effort model as additional feature extractor...
+  Loading CLIP ViT-L/14 backbone...
+  ✓ CLIP backbone loaded successfully
+  Applying SVD residual decomposition (r=1023)...
+  Applying SVD residual decomposition (r=1023)...
+  Replaced 0 Linear layers with SVDResidualLinear
+  Applying SVD residual decomposition (r=1023)...
+  Replaced 0 Linear layers with SVDResidualLinear
+  Applying SVD residual decomposition (r=1023)...
+  Applying SVD residual decomposition (r=1023)...
+  Applying SVD residual decomposition (r=1023)...
+✗ Failed to initialize Effort model: "svd_cuda_gesvdj" not implemented for 'Half'
 Traceback (most recent call last):
-  File "train.py", line 76, in <module>
-    model.set_input(data)
-  File "/data/users/dahye/.conda/envs/D3/lib/python3.8/site-packages/torch/nn/modules/module.py", line 1695, in __getattr__
-    raise AttributeError(f"'{type(self).__name__}' object has no attribute '{name}'")
-AttributeError: 'HybridTrainer' object has no attribute 'set_input'
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/networks/hybrid_trainer.py", line 50, in __init__
+    self.model_effort = EffortDetector(
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 193, in __init__
+    self.backbone = apply_svd_residual_to_self_attn(self.clip_model.visual, r=1023)
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 163, in apply_svd_residual_to_self_attn
+    apply_svd_residual_to_self_attn(module, r)
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 163, in apply_svd_residual_to_self_attn
+    apply_svd_residual_to_self_attn(module, r)
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 163, in apply_svd_residual_to_self_attn
+    apply_svd_residual_to_self_attn(module, r)
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 159, in apply_svd_residual_to_self_attn
+    setattr(parent_module, sub_module_names[-1], replace_with_svd_residual(sub_module, r))
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 99, in replace_with_svd_residual
+    U, S, Vh = torch.linalg.svd(module.weight.data, full_matrices=False)
+RuntimeError: "svd_cuda_gesvdj" not implemented for 'Half'
+Traceback (most recent call last):
+  File "train.py", line 54, in <module>
+    model = HybridTrainer(opt)
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/networks/hybrid_trainer.py", line 50, in __init__
+    self.model_effort = EffortDetector(
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 193, in __init__
+    self.backbone = apply_svd_residual_to_self_attn(self.clip_model.visual, r=1023)
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 163, in apply_svd_residual_to_self_attn
+    apply_svd_residual_to_self_attn(module, r)
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 163, in apply_svd_residual_to_self_attn
+    apply_svd_residual_to_self_attn(module, r)
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 163, in apply_svd_residual_to_self_attn
+    apply_svd_residual_to_self_attn(module, r)
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 159, in apply_svd_residual_to_self_attn
+    setattr(parent_module, sub_module_names[-1], replace_with_svd_residual(sub_module, r))
+  File "/data/users/dahye/workspace/demo/power-ranger-demo/effort/effort_detector.py", line 99, in replace_with_svd_residual
+    U, S, Vh = torch.linalg.svd(module.weight.data, full_matrices=False)
+RuntimeError: "svd_cuda_gesvdj" not implemented for 'Half'

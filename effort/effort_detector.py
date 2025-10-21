@@ -5,6 +5,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import math
+from functools import wraps
+import signal
 
 # Add paths for existing CLIP implementation
 current_dir = os.path.dirname(os.path.abspath(__file__))
@@ -13,6 +15,30 @@ sys.path.insert(0, parent_dir)
 
 # Use the existing CLIP implementation instead of transformers
 from models.clip import clip
+
+# Timeout decorator
+def timeout(seconds=60):
+    def decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            def timeout_handler(signum, frame):
+                raise TimeoutError(f"Function {func.__name__} timed out after {seconds} seconds")
+            
+            # Set the signal handler and alarm
+            old_handler = signal.signal(signal.SIGALRM, timeout_handler)
+            signal.alarm(seconds)
+            
+            try:
+                result = func(*args, **kwargs)
+            finally:
+                # Disable the alarm and restore old handler
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, old_handler)
+            
+            return result
+        return wrapper
+    return decorator
+
 
 # Custom module to represent the residual using SVD components
 class SVDResidualLinear(nn.Module):
@@ -117,6 +143,8 @@ def replace_with_svd_residual(module, r):
 
 # Function to replace nn.Linear modules within self_attn modules with SVDResidualLinear
 def apply_svd_residual_to_self_attn(model, r):
+    print(f"  Applying SVD residual decomposition (r={r})...")
+    count = 0
     for name, module in model.named_children():
         if 'self_attn' in name or 'attn' in name:
             # Replace nn.Linear layers in this module
@@ -129,9 +157,13 @@ def apply_svd_residual_to_self_attn(model, r):
                         parent_module = getattr(parent_module, module_name)
                     # Replace the nn.Linear layer with SVDResidualLinear
                     setattr(parent_module, sub_module_names[-1], replace_with_svd_residual(sub_module, r))
+                    count += 1
         else:
             # Recursively apply to child modules
             apply_svd_residual_to_self_attn(module, r)
+    
+    print(f"  Replaced {count} Linear layers with SVDResidualLinear")
+    
     # After replacing, set requires_grad for residual components
     for param_name, param in model.named_parameters():
         if any(x in param_name for x in ['S_residual', 'U_residual', 'V_residual']):
@@ -150,18 +182,48 @@ class EffortDetector(nn.Module):
         self.current_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         
         # Load CLIP model using existing implementation
-        print("Loading CLIP ViT-L/14 for Effort detector...")
-        self.clip_model, self.preprocess = clip.load("ViT-L/14", device="cpu")
+        print("  Loading CLIP ViT-L/14 backbone...")
+
+        def load_clip_with_timeout():
+            return clip.load("ViT-L/14", device="cuda:0")
         
-        # Apply SVD residual to attention layers
-        print("Applying SVD residual decomposition to attention layers...")
+        self.clip_model, self.preprocess = load_clip_with_timeout()
+        print("  ✓ CLIP backbone loaded successfully")
+                    
         self.backbone = apply_svd_residual_to_self_attn(self.clip_model.visual, r=1023)
+        print("  ✓ SVD residual decomposition complete")
+        # try: 
+        #     # Add timeout to prevent hanging
+        #     @timeout(30)
+        #     def load_clip_with_timeout():
+        #         return clip.load("ViT-L/14", device="cuda:0")
+            
+        #     self.clip_model, self.preprocess = load_clip_with_timeout()
+        #     print("  ✓ CLIP backbone loaded successfully")
+            
+        # except TimeoutError:
+        #     print("  ✗ CLIP loading timed out after 30 seconds")
+        #     raise
+        # except Exception as e:
+        #     print(f"  ✗ Failed to load CLIP: {e}")
+        #     raise
+        
+        # # Apply SVD residual to attention layers
+        # print("  Applying SVD residual decomposition...")
+        # try:
+        #     self.backbone = apply_svd_residual_to_self_attn(self.clip_model.visual, r=1023)
+        #     print("  ✓ SVD residual decomposition complete")
+        # except Exception as e:
+        #     print(f"  ✗ Failed to apply SVD residual: {e}")
+        #     raise
         
         # Add classification head
         self.head = nn.Linear(1024, num_classes)
+        print(f"  ✓ Classification head created ({1024} -> {num_classes})")
         
         # Load checkpoint if specified
         if use_pretrained and checkpoint_path:
+            print(f"  Loading checkpoint from: {checkpoint_path}")
             self.load_checkpoint(checkpoint_path)
         elif use_pretrained:
             # Try to find default checkpoint
@@ -178,42 +240,47 @@ class EffortDetector(nn.Module):
         
         for path in possible_paths:
             if os.path.exists(path):
-                print(f"Loading default checkpoint from {path}")
+                print(f"  Loading default checkpoint from {path}")
                 self.load_checkpoint(path)
                 return
         
-        print("Warning: No default checkpoint found. Using random initialization.")
+        print("  ⚠ Warning: No default checkpoint found. Using random initialization.")
     
     def load_checkpoint(self, checkpoint_path):
         """Load pretrained checkpoint"""
-        print(f"Loading Effort checkpoint from {checkpoint_path}")
-        checkpoint = torch.load(checkpoint_path, map_location='cpu')
-        
-        if 'state_dict' in checkpoint:
-            state_dict = checkpoint['state_dict']
-        else:
-            state_dict = checkpoint
-        
-        # Remove 'module.' prefix if present
-        new_state_dict = {}
-        for k, v in state_dict.items():
-            new_key = k.replace('module.', '')
-            # Also handle 'detector.' prefix
-            new_key = new_key.replace('detector.', '')
-            new_state_dict[new_key] = v
-        
-        # Try to load the state dict
         try:
-            self.load_state_dict(new_state_dict, strict=False)
-            print("Successfully loaded checkpoint")
+            print(f"  Loading Effort checkpoint...")
+            checkpoint = torch.load(checkpoint_path, map_location='cuda:0')
+            
+            if 'state_dict' in checkpoint:
+                state_dict = checkpoint['state_dict']
+            else:
+                state_dict = checkpoint
+            
+            # Remove 'module.' prefix if present
+            new_state_dict = {}
+            for k, v in state_dict.items():
+                new_key = k.replace('module.', '')
+                # Also handle 'detector.' prefix
+                new_key = new_key.replace('detector.', '')
+                new_state_dict[new_key] = v
+            
+            # Try to load the state dict
+            try:
+                self.load_state_dict(new_state_dict, strict=False)
+                print("  ✓ Successfully loaded checkpoint")
+            except Exception as e:
+                print(f"  ⚠ Warning: Could not fully load checkpoint: {e}")
+                # Try to load only matching keys
+                model_dict = self.state_dict()
+                matched_dict = {k: v for k, v in new_state_dict.items() if k in model_dict and model_dict[k].shape == v.shape}
+                model_dict.update(matched_dict)
+                self.load_state_dict(model_dict)
+                print(f"  ✓ Loaded {len(matched_dict)} matching parameters")
+                
         except Exception as e:
-            print(f"Warning: Could not fully load checkpoint: {e}")
-            # Try to load only matching keys
-            model_dict = self.state_dict()
-            matched_dict = {k: v for k, v in new_state_dict.items() if k in model_dict and model_dict[k].shape == v.shape}
-            model_dict.update(matched_dict)
-            self.load_state_dict(model_dict)
-            print(f"Loaded {len(matched_dict)} matching parameters")
+            print(f"  ✗ Failed to load checkpoint: {e}")
+            raise
     
     def extract_features(self, images):
         """Extract features from images using CLIP backbone"""

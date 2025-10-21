@@ -26,43 +26,42 @@ class HybridTrainer(BaseModel):
     def name(self):
         return 'HybridTrainer'
 
-def __init__(self, opt):
-    super(HybridTrainer, self).__init__(opt)
-    self.opt = opt
-    
-    # Initialize original CLIP model (always loaded for compatibility)
-    self.model = get_model(opt)
-    print(f"Loaded original CLIP model: {self.model.__class__.__name__}")
-    
-    # Initialize Effort model if requested
-    self.use_effort = getattr(opt, 'use_effort', False)
-    self.model_effort = None
-    
-    print(f"use_effort flag: {self.use_effort}")  # 디버깅용
-    
-    if self.use_effort:
-        print("Initializing Effort model as additional feature extractor...")
-        effort_checkpoint = getattr(opt, 'effort_checkpoint', None)
+    def __init__(self, opt):
+        super(HybridTrainer, self).__init__(opt)
+        self.opt = opt
+        self.device = torch.device(f'cuda:{opt.gpu_ids[0]}')
+
+        # Initialize original CLIP model (always loaded for compatibility)
+        self.model = get_model(opt)
+        print(f"Loaded original CLIP model: {self.model.__class__.__name__}")
         
-        try:
-            # Initialize Effort
-            self.model_effort = EffortDetector(
-                num_classes=2,
-                use_pretrained=True,
-                checkpoint_path=effort_checkpoint
-            )
-            print(f"✓ Effort model created successfully")
-            
-            # Move to GPU immediately
-            self.model_effort = self.model_effort.to(f'cuda:{opt.gpu_ids[0]}')
-            print(f"✓ Moved Effort model to GPU {opt.gpu_ids[0]}")
-            
-        except Exception as e:
-            print(f"✗ Failed to initialize Effort model: {e}")
-            raise
-    else:
-        print("Effort model not requested, skipping initialization")
+        # Initialize Effort model if requested
+        self.use_effort = getattr(opt, 'use_effort', False)
+        self.model_effort = None
         
+        print(f"use_effort flag: {self.use_effort}")
+        
+        if self.use_effort:
+            print("Initializing Effort model as additional feature extractor...")
+            effort_checkpoint = getattr(opt, 'effort_checkpoint', None)
+            
+            try:
+                # Initialize Effort (on CPU first)
+                self.model_effort = EffortDetector(
+                    num_classes=2,
+                    use_pretrained=True,
+                    checkpoint_path=effort_checkpoint
+                ).to(self.device)
+                print(f"✓ Effort model created successfully (on CPU)")
+                
+            except Exception as e:
+                print(f"✗ Failed to initialize Effort model: {e}")
+                import traceback
+                traceback.print_exc()
+                raise
+        else:
+            print("Effort model not requested, skipping initialization")
+            
         # Initialize F3Net components
         self.init_f3net_components()
         
@@ -144,14 +143,54 @@ def __init__(self, opt):
             self.optimizer = None
             self.loss_fn = None
         
-        # Move everything to GPU - 이 부분 수정
-        self.to(opt.gpu_ids[0])
-        self.model.to(opt.gpu_ids[0])
+        # Move everything to GPU - EXPLICIT GPU ALLOCATION
+        device = f'cuda:{opt.gpu_ids[0]}'
+        self.device = torch.device(device)
+        print(f"\n{'='*60}")
+        print(f"Moving all models to GPU {opt.gpu_ids[0]}...")
+        print(f"{'='*60}")
         
-        # Effort 모델도 GPU로 이동
+        # Move CLIP model to GPU
+        self.model = self.model.to(device)
+        print(f"✓ Moved CLIP model to GPU {opt.gpu_ids[0]}")
+        
+        # Move F3Net components to GPU
+        self.FAD_head = self.FAD_head.to(device)
+        self.FAD_xcep = self.FAD_xcep.to(device)
+        self.FAD_channel_reduce = self.FAD_channel_reduce.to(device)
+        self.FAD_bn_reduce = self.FAD_bn_reduce.to(device)
+        self.LFS_head = self.LFS_head.to(device)
+        self.LFS_xcep = self.LFS_xcep.to(device)
+        self.LFS_channel_reduce = self.LFS_channel_reduce.to(device)
+        self.LFS_bn_reduce = self.LFS_bn_reduce.to(device)
+        self.fad_projection = self.fad_projection.to(device)
+        self.lfs_projection = self.lfs_projection.to(device)
+        self.hybrid_attention = self.hybrid_attention.to(device)
+        print(f"✓ Moved F3Net components to GPU {opt.gpu_ids[0]}")
+        
+        # Move Effort model to GPU if exists
         if self.model_effort is not None:
-            self.model_effort.to(opt.gpu_ids[0])
-            print(f"Moved Effort model to GPU {opt.gpu_ids[0]}")
+            self.model_effort = self.model_effort.to(device)
+            print(f"✓ Moved Effort model to GPU {opt.gpu_ids[0]}")
+            
+            # Verify GPU allocation
+            if next(self.model_effort.parameters()).is_cuda:
+                print(f"✓ Effort model parameters are on CUDA")
+                # Check which GPU
+                device_id = next(self.model_effort.parameters()).get_device()
+                print(f"✓ Effort model is on GPU: {device_id}")
+            else:
+                print(f"✗ WARNING: Effort model parameters are NOT on GPU!")
+        
+        # Move projection layers if using both models
+        if self.use_both:
+            if isinstance(self.clip_projection, nn.Linear):
+                self.clip_projection = self.clip_projection.to(device)
+            if isinstance(self.effort_projection, nn.Linear):
+                self.effort_projection = self.effort_projection.to(device)
+            print(f"✓ Moved projection layers to GPU {opt.gpu_ids[0]}")
+        
+        print(f"{'='*60}\n")
 
     def init_f3net_components(self):
         """Initialize F3Net FAD and LFS components"""
@@ -276,7 +315,7 @@ def __init__(self, opt):
                     print("Training Effort residual components (S, U, V) only")
                     # Only train the residual SVD components
                     for name, param in self.model_effort.named_parameters():
-                        if 'detector' in name and any(x in name for x in ['S_residual', 'U_residual', 'V_residual']):
+                        if any(x in name for x in ['S_residual', 'U_residual', 'V_residual']):
                             self.params.append(param)
                             param.requires_grad = True
                             print(f"  Training: {name}")
@@ -287,7 +326,7 @@ def __init__(self, opt):
                     if getattr(self.opt, 'train_effort_head', True):
                         print("Also training Effort classifier head")
                         for name, param in self.model_effort.named_parameters():
-                            if 'head' in name or 'classifier' in name:
+                            if 'head' in name:
                                 self.params.append(param)
                                 param.requires_grad = True
                                 print(f"  Training: {name}")
@@ -303,8 +342,12 @@ def __init__(self, opt):
                 if isinstance(self.effort_projection, nn.Linear):
                     self.params.extend(self.effort_projection.parameters())
             
-            print(f"Total trainable parameters: {sum(p.numel() for p in self.params if p.requires_grad)}")
-            print("Fixed CLIP backbone + F3Net components + fusion layers are trainable")
+            trainable_params = sum(p.numel() for p in self.params if p.requires_grad)
+            total_params = sum(p.numel() for p in self.parameters())
+            print(f"\nTotal parameters: {total_params:,}")
+            print(f"Trainable parameters: {trainable_params:,}")
+            print(f"Frozen parameters: {total_params - trainable_params:,}")
+            print("Fixed CLIP backbone + F3Net components + fusion layers are trainable\n")
             
         else:
             print("Training all parameters")
@@ -335,7 +378,6 @@ def __init__(self, opt):
                 self.model.model.train()
                 return clip_feature.unsqueeze(1)  # [batch, 1, dim]
 
-    # extract_effort_features 메서드도 안전하게 수정
     def extract_effort_features(self, images):
         """Extract features from Effort model"""
         if self.model_effort is None:
@@ -383,7 +425,6 @@ def __init__(self, opt):
         self.forward()
         return self.output
 
-    # forward 메서드도 더 안전하게 수정
     def forward(self):
         """Forward pass combining features based on configuration"""
         all_features = []
